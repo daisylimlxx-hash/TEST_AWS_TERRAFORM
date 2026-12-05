@@ -1,0 +1,10 @@
+name: "DB - PostgreSQL Initialization"
+on:
+  workflow_dispatch:
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "PostgreSQL schema initialization runs automatically from EC2 user-data during CI - Full Pipeline / deploy."
+          echo "The deploy workflow uploads schema.sql before Terraform starts the EC2 instances."

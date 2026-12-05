@@ -1,0 +1,63 @@
+name: "CI - Build Infrastructure"
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Terraform action"
+        required: true
+        default: "plan"
+        type: choice
+        options: [plan, apply, destroy]
+      target:
+        description: "Environment"
+        required: true
+        default: "sandbox"
+        type: choice
+        options: [sandbox, production]
+  workflow_call:
+    inputs:
+      action: { required: true, type: string }
+      target: { required: false, type: string, default: "sandbox" }
+    outputs:
+      alb_dns_name:
+        description: "ALB DNS after apply"
+        value: ${{ jobs.terraform.outputs.alb_dns_name }}
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/envs/${{ inputs.target }}
+    outputs:
+      alb_dns_name: ${{ steps.out.outputs.alb_dns_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (Learner Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.7.5"
+      - name: Format Terraform files
+        run: terraform fmt -recursive
+      - name: Terraform init
+        run: terraform init -input=false
+      - name: Terraform validate
+        run: terraform validate
+      - name: Terraform plan
+        if: inputs.action == 'plan'
+        run: terraform plan -input=false -no-color
+      - name: Terraform apply
+        if: inputs.action == 'apply'
+        run: terraform apply -input=false -auto-approve -no-color
+      - name: Capture outputs
+        id: out
+        if: inputs.action == 'apply'
+        run: echo "alb_dns_name=$(terraform output -raw alb_dns_name)" >> "$GITHUB_OUTPUT"
+      - name: Terraform destroy
+        if: inputs.action == 'destroy'
+        run: terraform destroy -input=false -auto-approve -no-color

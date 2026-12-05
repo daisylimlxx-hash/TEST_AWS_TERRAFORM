@@ -1,0 +1,96 @@
+name: "CD - Deploy POS/CRM Application"
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch/tag/commit to deploy"
+        required: false
+        default: "main"
+      target:
+        description: "Environment"
+        required: true
+        default: "sandbox"
+        type: choice
+        options: [sandbox, production]
+  workflow_call:
+    inputs:
+      ref: { required: false, type: string, default: "main" }
+      target: { required: false, type: string, default: "sandbox" }
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    outputs:
+      bucket: ${{ steps.bucket.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
+      - name: Configure AWS credentials (Learner Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - name: Find existing application bucket
+        id: bucket
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET="assignment-s3-uploads-${ACCOUNT_ID}"
+          aws s3api head-bucket --bucket "$BUCKET"
+          echo "name=$BUCKET" >> "$GITHUB_OUTPUT"
+      - name: Package and upload app before EC2 starts
+        run: |
+          cd library-resource-scheduling
+          zip -qr /tmp/poscrm-application.zip . -x "*.md" ".env"
+          aws s3 cp /tmp/poscrm-application.zip "s3://${{ steps.bucket.outputs.name }}/artifacts/poscrm-application.zip"
+          aws s3 cp schema.sql "s3://${{ steps.bucket.outputs.name }}/db-init/schema.sql"
+          aws s3 sync uploads "s3://${{ steps.bucket.outputs.name }}/uploads" --region us-east-1
+  infra:
+    needs: upload
+    uses: ./.github/workflows/build.yml
+    with:
+      action: apply
+      target: ${{ inputs.target || 'sandbox' }}
+    secrets: inherit
+  health-check:
+    needs: infra
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (Learner Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.7.5"
+      - name: Read target group outputs
+        id: output
+        working-directory: infra/envs/${{ inputs.target || 'sandbox' }}
+        run: |
+          terraform init -input=false
+          echo "pos_tg=$(terraform output -raw pos_target_group_arn)" >> "$GITHUB_OUTPUT"
+          echo "crm_tg=$(terraform output -raw crm_target_group_arn)" >> "$GITHUB_OUTPUT"
+          echo "url=$(terraform output -raw alb_url)" >> "$GITHUB_OUTPUT"
+      - name: Wait for both target groups
+        env:
+          POS_TG: ${{ steps.output.outputs.pos_tg }}
+          CRM_TG: ${{ steps.output.outputs.crm_tg }}
+        run: |
+          set -e
+          for TG in "$POS_TG" "$CRM_TG"; do
+            HEALTHY=0
+            for i in $(seq 1 60); do
+              HEALTHY=$(aws elbv2 describe-target-health --target-group-arn "$TG" --query "length(TargetHealthDescriptions[?TargetHealth.State=='healthy'])" --output text)
+              echo "$TG healthy targets: $HEALTHY ($i/60)"
+              if [ "$HEALTHY" -ge 1 ]; then break; fi
+              sleep 15
+            done
+            if [ "$HEALTHY" -lt 1 ]; then echo "No healthy targets for $TG" >&2; exit 1; fi
+          done
+          echo "Application endpoint: ${{ steps.output.outputs.url }}"

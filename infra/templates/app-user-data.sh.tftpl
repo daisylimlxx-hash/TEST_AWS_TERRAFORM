@@ -1,0 +1,69 @@
+#!/bin/bash
+set -Eeuo pipefail
+exec > >(tee -a /var/log/poscrm-bootstrap.log | logger -t poscrm-bootstrap -s 2>/dev/console) 2>&1
+
+REGION="${region}"
+BUCKET="${bucket}"
+ARTIFACT_KEY="${artifact_key}"
+SECRET_ARN="${secret_arn}"
+SCHEMA_KEY="${schema_key}"
+APP_ROLE="${app_role}"
+
+retry() {
+  local attempts="$1"; shift
+  local delay=15
+  for ((i=1; i<=attempts; i++)); do
+    if "$@"; then return 0; fi
+    echo "Attempt $i/$attempts failed: $*"
+    sleep "$delay"
+  done
+  return 1
+}
+
+# Install the web runtime and PostgreSQL client.
+dnf install -y httpd php php-pgsql php-mbstring php-xml php-gd unzip jq postgresql15
+systemctl enable httpd
+
+# AWS CLI is included on current Amazon Linux 2023 AMIs; install if absent.
+if ! command -v aws >/dev/null 2>&1; then
+  dnf install -y awscli-2 || { echo "AWS CLI package unavailable"; exit 1; }
+fi
+
+mkdir -p /var/www/html
+retry 20 aws s3 cp "s3://$${BUCKET}/$${ARTIFACT_KEY}" /tmp/application.zip --region "$REGION"
+retry 20 aws s3 cp "s3://$${BUCKET}/$${SCHEMA_KEY}" /tmp/schema.sql --region "$REGION"
+
+aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --region "$REGION" --query SecretString --output text > /tmp/db-secret.json
+DB_HOST=$(jq -r .host /tmp/db-secret.json)
+DB_PORT=$(jq -r '.port // 5432' /tmp/db-secret.json)
+DB_USER=$(jq -r .username /tmp/db-secret.json)
+DB_PASS=$(jq -r .password /tmp/db-secret.json)
+DB_NAME=$(jq -r .dbname /tmp/db-secret.json)
+
+cat > /var/www/html/.env <<EOF
+DB_HOST=$${DB_HOST}
+DB_PORT=$${DB_PORT}
+DB_USER=$${DB_USER}
+DB_PASS=$${DB_PASS}
+DB_NAME=$${DB_NAME}
+AWS_S3_BUCKET=$${BUCKET}
+AWS_S3_REGION=$${REGION}
+EOF
+chmod 640 /var/www/html/.env
+chown root:apache /var/www/html/.env
+
+unzip -oq /tmp/application.zip -d /var/www/html
+chown -R apache:apache /var/www/html
+
+# Wait until the database accepts connections, then seed idempotent schema.
+export PGPASSWORD="$DB_PASS"
+for i in $(seq 1 60); do
+  if pg_isready -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME"; then break; fi
+  echo "Waiting for PostgreSQL ($i/60)"
+  sleep 10
+done
+pg_isready -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME"
+psql "host=$DB_HOST port=$DB_PORT dbname=$DB_NAME user=$DB_USER sslmode=require" -v ON_ERROR_STOP=1 -f /tmp/schema.sql
+unset PGPASSWORD DB_PASS
+rm -f /tmp/db-secret.json /tmp/application.zip /tmp/schema.sql
+systemctl restart httpd

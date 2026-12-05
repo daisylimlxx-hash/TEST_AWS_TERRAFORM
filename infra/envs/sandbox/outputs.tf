@@ -1,0 +1,9 @@
+output "alb_dns_name" { value = aws_lb.app.dns_name }
+output "alb_url" { value = "http://${aws_lb.app.dns_name}" }
+output "s3_bucket_name" { value = local.bucket_name }
+output "pos_asg_name" { value = aws_autoscaling_group.pos.name }
+output "crm_asg_name" { value = aws_autoscaling_group.crm.name }
+output "pos_target_group_arn" { value = aws_lb_target_group.pos.arn }
+output "crm_target_group_arn" { value = aws_lb_target_group.crm.arn }
+output "rms_db_endpoint" { value = aws_db_instance.rms.address }
+output "crm_db_endpoint" { value = aws_db_instance.crm.address }

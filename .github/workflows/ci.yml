@@ -1,0 +1,35 @@
+name: "CI - Full Pipeline"
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "plan = preview, deploy = provision and deploy app, destroy = remove resources"
+        required: true
+        default: "plan"
+        type: choice
+        options: [plan, deploy, destroy]
+      ref:
+        description: "Branch/tag/commit used by deploy"
+        required: false
+        default: "main"
+      target:
+        description: "Environment"
+        required: true
+        default: "sandbox"
+        type: choice
+        options: [sandbox, production]
+jobs:
+  plan-or-destroy:
+    if: inputs.mode == 'plan' || inputs.mode == 'destroy'
+    uses: ./.github/workflows/build.yml
+    with:
+      action: ${{ inputs.mode }}
+      target: ${{ inputs.target }}
+    secrets: inherit
+  deploy:
+    if: inputs.mode == 'deploy'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      ref: ${{ inputs.ref }}
+      target: ${{ inputs.target }}
+    secrets: inherit
