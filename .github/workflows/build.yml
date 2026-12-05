@@ -50,14 +50,14 @@ jobs:
         run: terraform validate
       - name: Terraform plan
         if: inputs.action == 'plan'
-        run: terraform plan -input=false -no-color
+        run: terraform plan -input=false -no-color -var-file="terraform.tfvars"
       - name: Terraform apply
         if: inputs.action == 'apply'
-        run: terraform apply -input=false -auto-approve -no-color
+        run: terraform apply -input=false -auto-approve -no-color -var-file="terraform.tfvars"
       - name: Capture outputs
         id: out
         if: inputs.action == 'apply'
         run: echo "alb_dns_name=$(terraform output -raw alb_dns_name)" >> "$GITHUB_OUTPUT"
       - name: Terraform destroy
         if: inputs.action == 'destroy'
-        run: terraform destroy -input=false -auto-approve -no-color
+        run: terraform destroy -input=false -auto-approve -no-color -var-file="terraform.tfvars"
