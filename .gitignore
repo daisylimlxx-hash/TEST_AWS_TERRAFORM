@@ -2,5 +2,5 @@
 *.tfstate.*
 .terraform/
 *.tfplan
-terraform.tfvars
+!terraform.tfvars
 .env
